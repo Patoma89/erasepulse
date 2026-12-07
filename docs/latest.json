@@ -1,0 +1,9 @@
+{
+  "version": "1.0.0",
+  "publishedAt": "2026-12-06",
+  "releaseUrl": "https://github.com/Patoma89/erasepulse/releases/tag/v1.0.0",
+  "installerUrl": "https://github.com/Patoma89/erasepulse/releases/download/v1.0.0/ErasePulse-v1.0.0-x64-setup.exe",
+  "portableUrl": "https://github.com/Patoma89/erasepulse/releases/download/v1.0.0/ErasePulse-v1.0.0-win64-portable.zip",
+  "expectedSha256": "e9aa11012e6a0cdd03a295e682b37b49b253e84111415aa024e6beee71c6aeb1",
+  "releaseNotes": "Lanzamiento inicial v1.0.0: desinstalador limpio, forense y seguro para Windows 10/11 x64 con semáforo de sobras (🟢/🟡/🔴), Sibling Publisher Guard, Safety Vault, respaldos automáticos .reg, Restart Manager, Cazador de Sobras Huérfanas, Modo Lote y Drag & Drop."
+}

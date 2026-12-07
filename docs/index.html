@@ -1,0 +1,542 @@
+<!doctype html>
+<html lang="es" data-skin="ember">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ErasePulse v1.0.0 — Desinstalador Limpio, Forense y Seguro para Windows</title>
+    <meta
+      name="description"
+      content="Desinstalador potente pero simple para Windows 10/11 x64 (Tauri v2 + Rust). Semáforo de sobras, Sibling Publisher Guard, respaldos .reg automáticos y 0% telemetría."
+    />
+    <link rel="icon" type="image/png" href="./favicon.png" />
+    <style>
+      :root,
+      [data-skin="ember"] {
+        --bg: #0b080a;
+        --bg-card: rgba(24, 15, 19, 0.88);
+        --border: rgba(251, 113, 133, 0.16);
+        --text: #f4f4f5;
+        --muted: #a1a1aa;
+        --accent: #fb7185;
+        --accent-2: #f59e0b;
+        --accent-soft: rgba(244, 63, 94, 0.16);
+        --glow-1: rgba(244, 63, 94, 0.22);
+        --glow-2: rgba(245, 158, 11, 0.14);
+        --btn-fg: #ffffff;
+      }
+
+      [data-skin="cyan"] {
+        --bg: #090b10;
+        --bg-card: rgba(18, 22, 33, 0.86);
+        --border: rgba(255, 255, 255, 0.09);
+        --accent: #22d3ee;
+        --accent-2: #34d399;
+        --accent-soft: rgba(34, 211, 238, 0.14);
+        --glow-1: rgba(6, 182, 212, 0.18);
+        --glow-2: rgba(16, 185, 129, 0.12);
+        --btn-fg: #041318;
+      }
+
+      [data-skin="matrix"] {
+        --bg: #050a07;
+        --bg-card: rgba(11, 23, 15, 0.88);
+        --border: rgba(74, 222, 128, 0.16);
+        --accent: #4ade80;
+        --accent-2: #10b981;
+        --accent-soft: rgba(34, 197, 94, 0.16);
+        --glow-1: rgba(34, 197, 94, 0.22);
+        --glow-2: rgba(16, 185, 129, 0.12);
+        --btn-fg: #04180b;
+      }
+
+      [data-skin="blurple"] {
+        --bg: #090a14;
+        --bg-card: rgba(20, 22, 42, 0.88);
+        --border: rgba(129, 140, 248, 0.18);
+        --accent: #818cf8;
+        --accent-2: #c084fc;
+        --accent-soft: rgba(99, 102, 241, 0.18);
+        --glow-1: rgba(99, 102, 241, 0.24);
+        --glow-2: rgba(192, 132, 252, 0.14);
+        --btn-fg: #ffffff;
+      }
+
+      [data-skin="oled"] {
+        --bg: #000000;
+        --bg-card: rgba(14, 14, 17, 0.94);
+        --border: rgba(255, 255, 255, 0.13);
+        --accent: #f4f4f5;
+        --accent-2: #a1a1aa;
+        --accent-soft: rgba(255, 255, 255, 0.1);
+        --glow-1: rgba(255, 255, 255, 0.07);
+        --glow-2: rgba(161, 161, 170, 0.05);
+        --btn-fg: #09090b;
+      }
+
+      * { box-sizing: border-box; }
+      html { scroll-behavior: smooth; }
+
+      body {
+        margin: 0;
+        font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+        background-color: var(--bg);
+        color: var(--text);
+        background-image:
+          radial-gradient(circle at 15% 0%, var(--glow-1), transparent 40%),
+          radial-gradient(circle at 85% 15%, var(--glow-2), transparent 36%),
+          linear-gradient(to right, rgba(255, 255, 255, 0.02) 1px, transparent 1px),
+          linear-gradient(to bottom, rgba(255, 255, 255, 0.02) 1px, transparent 1px);
+        background-size: auto, auto, 44px 44px, 44px 44px;
+        line-height: 1.6;
+        transition: background-color 0.25s ease;
+      }
+
+      a { color: inherit; text-decoration: none; }
+
+      .container {
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: 0 24px;
+      }
+
+      .nav {
+        position: sticky;
+        top: 0;
+        z-index: 40;
+        backdrop-filter: blur(14px);
+        background: rgba(11, 8, 10, 0.78);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .nav-inner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        min-height: 68px;
+        flex-wrap: wrap;
+        padding: 8px 0;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        font-weight: 700;
+        font-size: 1.05rem;
+        letter-spacing: -0.02em;
+      }
+
+      .brand img {
+        width: 34px;
+        height: 34px;
+        border-radius: 10px;
+      }
+
+      .brand-sub {
+        display: block;
+        font-size: 0.72rem;
+        font-weight: 500;
+        color: var(--muted);
+      }
+
+      .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 18px;
+        font-size: 0.88rem;
+        color: var(--muted);
+        flex-wrap: wrap;
+      }
+
+      .nav-links a:hover { color: var(--text); }
+
+      .skin-bar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .skin-dot {
+        width: 18px;
+        height: 18px;
+        border-radius: 999px;
+        border: 2px solid rgba(255, 255, 255, 0.22);
+        cursor: pointer;
+        transition: transform 0.15s ease, border-color 0.15s ease;
+      }
+
+      .skin-dot:hover { transform: scale(1.12); }
+      .skin-dot.active { border-color: #ffffff; transform: scale(1.16); }
+
+      .hero {
+        padding: 64px 0 42px;
+        text-align: center;
+      }
+
+      .badges {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 8px;
+        margin-bottom: 22px;
+      }
+
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 12px;
+        border-radius: 999px;
+        font-size: 0.76rem;
+        font-weight: 600;
+        background: var(--accent-soft);
+        color: var(--accent);
+        border: 1px solid var(--border);
+      }
+
+      .badge-neutral {
+        background: rgba(255, 255, 255, 0.05);
+        color: #d4d4d8;
+      }
+
+      h1 {
+        margin: 0 auto 16px;
+        max-width: 820px;
+        font-size: clamp(2.1rem, 4.6vw, 3.35rem);
+        line-height: 1.1;
+        letter-spacing: -0.03em;
+      }
+
+      .grad-text {
+        background: linear-gradient(135deg, var(--accent), var(--accent-2));
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+
+      .hero-sub {
+        max-width: 680px;
+        margin: 0 auto 28px;
+        font-size: 1.04rem;
+        color: var(--muted);
+      }
+
+      .cta-row {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 12px;
+        margin-bottom: 14px;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 12px 20px;
+        border-radius: 12px;
+        font-weight: 700;
+        font-size: 0.92rem;
+        border: 1px solid var(--border);
+        transition: transform 0.15s ease, opacity 0.15s ease, background 0.15s ease;
+        cursor: pointer;
+      }
+
+      .btn:hover { transform: translateY(-1px); }
+
+      .btn-primary {
+        background: linear-gradient(135deg, var(--accent), var(--accent-2));
+        color: var(--btn-fg);
+        border-color: transparent;
+        box-shadow: 0 10px 30px -10px var(--glow-1);
+      }
+
+      .btn-secondary {
+        background: rgba(255, 255, 255, 0.05);
+        color: var(--text);
+      }
+
+      .btn-secondary:hover { background: rgba(255, 255, 255, 0.1); }
+
+      .mini-meta {
+        font-size: 0.8rem;
+        color: var(--muted);
+      }
+
+      .mini-meta a {
+        color: var(--accent);
+        text-decoration: underline;
+      }
+
+      section { padding: 36px 0; }
+
+      .section-title {
+        font-size: 1.45rem;
+        letter-spacing: -0.02em;
+        margin: 0 0 8px;
+      }
+
+      .section-desc {
+        margin: 0 0 22px;
+        color: var(--muted);
+        font-size: 0.94rem;
+      }
+
+      .grid-3 {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: 16px;
+      }
+
+      .grid-2 {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+        gap: 16px;
+      }
+
+      .card {
+        background: var(--bg-card);
+        border: 1px solid var(--border);
+        border-radius: 18px;
+        padding: 20px;
+        box-shadow: 0 12px 32px -14px rgba(0, 0, 0, 0.6);
+      }
+
+      .card h3 {
+        margin: 0 0 8px;
+        font-size: 1.02rem;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .card p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 0.88rem;
+      }
+
+      .pill-green { color: #34d399; }
+      .pill-amber { color: #fbbf24; }
+      .pill-rose { color: #fb7185; }
+
+      .code-box {
+        background: rgba(0, 0, 0, 0.45);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 12px 14px;
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+        font-size: 0.8rem;
+        color: #e4e4e7;
+        overflow-x: auto;
+        margin-top: 10px;
+      }
+
+      footer {
+        border-top: 1px solid var(--border);
+        padding: 28px 0 44px;
+        margin-top: 24px;
+        color: var(--muted);
+        font-size: 0.84rem;
+      }
+
+      .footer-inner {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+      }
+
+      .footer-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+      }
+
+      .footer-links a:hover { color: var(--text); }
+    </style>
+  </head>
+  <body>
+    <header class="nav">
+      <div class="container nav-inner">
+        <a href="#top" class="brand">
+          <img src="./favicon.png" alt="ErasePulse logo" />
+          <span>
+            ErasePulse
+            <span class="brand-sub">Suite Pulse · Patoma89</span>
+          </span>
+        </a>
+
+        <nav class="nav-links">
+          <a href="#flujo">Flujo en 2 pasos</a>
+          <a href="#funciones">Seguridad</a>
+          <a href="#verificar">SHA-256</a>
+          <a href="https://patoma89.github.io/" target="_blank" rel="noopener noreferrer">App Center</a>
+          <a href="https://github.com/Patoma89/erasepulse" target="_blank" rel="noopener noreferrer">GitHub</a>
+        </nav>
+
+        <div class="skin-bar" title="Cambiar skin visual">
+          <button class="skin-dot active" data-set-skin="ember" style="background: linear-gradient(135deg,#fb7185,#f59e0b)" aria-label="Skin Ember"></button>
+          <button class="skin-dot" data-set-skin="cyan" style="background: linear-gradient(135deg,#22d3ee,#10b981)" aria-label="Skin Cyan"></button>
+          <button class="skin-dot" data-set-skin="matrix" style="background: linear-gradient(135deg,#4ade80,#10b981)" aria-label="Skin Matrix"></button>
+          <button class="skin-dot" data-set-skin="blurple" style="background: linear-gradient(135deg,#818cf8,#c084fc)" aria-label="Skin Blurple"></button>
+          <button class="skin-dot" data-set-skin="oled" style="background: linear-gradient(135deg,#e4e4e7,#71717a)" aria-label="Skin OLED"></button>
+        </div>
+      </div>
+    </header>
+
+    <main id="top" class="container">
+      <section class="hero">
+        <div class="badges">
+          <span class="badge">v1.0.0 · Tauri v2 + Rust</span>
+          <span class="badge badge-neutral">Windows 10 / 11 x64</span>
+          <span class="badge badge-neutral">0% Telemetría · Local-First</span>
+          <span class="badge badge-neutral">100% Reversible</span>
+        </div>
+
+        <h1>
+          Desinstalá limpio, <span class="grad-text">sin wizards eternos</span> ni mugre escondida.
+        </h1>
+        <p class="hero-sub">
+          ErasePulse combina la potencia de un escáner forense de archivos, Registro, servicios y tareas con una interfaz simple en 2 pasos y blindaje estricto para no romper Windows ni programas hermanos.
+        </p>
+
+        <div class="cta-row">
+          <a
+            id="btn-setup"
+            class="btn btn-primary"
+            href="https://github.com/Patoma89/erasepulse/releases/download/v1.0.0/ErasePulse-v1.0.0-x64-setup.exe"
+          >
+            Descargar Instalador (v1.0.0 · 2.7 MB)
+          </a>
+          <a
+            id="btn-portable"
+            class="btn btn-secondary"
+            href="https://github.com/Patoma89/erasepulse/releases/download/v1.0.0/ErasePulse-v1.0.0-win64-portable.zip"
+          >
+            Portable ZIP (3.6 MB)
+          </a>
+        </div>
+        <div class="mini-meta">
+          Código abierto MIT ·
+          <a href="https://github.com/Patoma89/erasepulse/releases/latest" target="_blank" rel="noopener noreferrer">Ver Releases</a>
+          ·
+          <a href="https://github.com/Patoma89/erasepulse/releases/download/v1.0.0/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer">SHA256SUMS.txt</a>
+        </div>
+      </section>
+
+      <section id="flujo">
+        <h2 class="section-title">Potente por debajo, directo en 2 pasos por arriba</h2>
+        <p class="section-desc">
+          Sin árboles crípticos del Registro para adivinar qué borrar.
+        </p>
+        <div class="grid-3">
+          <div class="card">
+            <h3>1. Pre-flight &amp; Desinstalador</h3>
+            <p>
+              Detecta si la app está abierta y te deja cerrarla en 1 clic. Corre el desinstalador oficial (con soporte silencioso cuando aplica) y opcionalmente crea un Punto de Restauración.
+            </p>
+          </div>
+          <div class="card">
+            <h3>2. Semáforo de Sobras</h3>
+            <p>
+              Escanea carpetas, claves del Registro, accesos rotos, entradas de inicio, servicios y tareas. Clasifica todo en
+              <span class="pill-green"><b>🟢 Seguro</b></span>,
+              <span class="pill-amber"><b>🟡 Revisar</b></span> y
+              <span class="pill-rose"><b>🔴 Protegido</b></span>.
+            </p>
+          </div>
+          <div class="card">
+            <h3>3. Cazador de Sobras Huérfanas</h3>
+            <p>
+              ¿Desinstalaste programas antes de tener ErasePulse? Auditá entradas fantasma, accesos muertos, carpetas viejas en AppData y servicios/tareas sin binario.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section id="funciones">
+        <h2 class="section-title">Motor &quot;Cero Romper Nada&quot;</h2>
+        <p class="section-desc">
+          Diseñado para limpiar en serio manteniendo la estabilidad total de Windows.
+        </p>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Sibling Publisher Guard</h3>
+            <p>
+              Antes de tocar carpetas o claves del fabricante, cruza contra tus demás apps instaladas. Si tenés otro programa del mismo editor, protege la raíz compartida automáticamente.
+            </p>
+          </div>
+          <div class="card">
+            <h3>100% Reversible (Papelera + .reg)</h3>
+            <p>
+              Por defecto envía archivos a la Papelera de Reciclaje de Windows y exporta automáticamente un respaldo <code>.reg</code> antes de tocar el Registro, restaurable en 1 clic desde el Historial.
+            </p>
+          </div>
+          <div class="card">
+            <h3>Hardcoded Safety Vault &amp; Runtimes</h3>
+            <p>
+              Bloqueo estricto en Rust sobre rutas críticas de Windows y Suite Pulse. Runtimes Visual C++, .NET, WebView2, DirectX y drivers críticos vienen ocultos por defecto.
+            </p>
+          </div>
+          <div class="card">
+            <h3>Restart Manager, Lote &amp; Drag &amp; Drop</h3>
+            <p>
+              Detecta procesos bloqueando archivos y agenda el borrado limpio al reiniciar si hace falta. Soporta desinstalación en lote, arrastrar <code>.exe</code>/<code>.lnk</code> y menú contextual opt-in.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section id="verificar">
+        <div class="grid-2">
+          <div class="card">
+            <h3>Verificación SHA-256</h3>
+            <p>
+              Confirmá la integridad del instalador <code>ErasePulse-v1.0.0-x64-setup.exe</code> en PowerShell:
+            </p>
+            <div class="code-box">Get-FileHash .\ErasePulse-v1.0.0-x64-setup.exe -Algorithm SHA256</div>
+            <div class="code-box" id="sha-box">e9aa11012e6a0cdd03a295e682b37b49b253e84111415aa024e6beee71c6aeb1</div>
+          </div>
+          <div class="card">
+            <h3>Aviso de Windows SmartScreen</h3>
+            <p>
+              Al ser software libre sin certificado comercial EV de Microsoft, Windows Defender SmartScreen puede mostrar &quot;Windows protegió su PC&quot; la primera vez:
+            </p>
+            <div class="code-box">1. Hacé clic en "Más información"<br />2. Hacé clic en "Ejecutar de todas formas"</div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="container footer-inner">
+        <span>ErasePulse v1.0.0 · Hecho por <strong>Patoma89</strong> · Licencia MIT</span>
+        <div class="footer-links">
+          <a href="https://patoma89.github.io/" target="_blank" rel="noopener noreferrer">Patoma89 App Center</a>
+          <a href="https://patoma89.github.io/tunigpulse/" target="_blank" rel="noopener noreferrer">TunigPulse</a>
+          <a href="https://patoma89.github.io/mediapulse/" target="_blank" rel="noopener noreferrer">MediaPulse</a>
+          <a href="https://github.com/Patoma89/erasepulse" target="_blank" rel="noopener noreferrer">Repositorio</a>
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      const root = document.documentElement;
+      const dots = document.querySelectorAll('[data-set-skin]');
+      const saved = localStorage.getItem('erasepulse_web_skin');
+      function applySkin(id) {
+        root.setAttribute('data-skin', id);
+        dots.forEach(d => d.classList.toggle('active', d.getAttribute('data-set-skin') === id));
+        try { localStorage.setItem('erasepulse_web_skin', id); } catch (_) {}
+      }
+      if (saved) applySkin(saved);
+      dots.forEach(dot => {
+        dot.addEventListener('click', () => applySkin(dot.getAttribute('data-set-skin')));
+      });
+    </script>
+  </body>
+</html>
