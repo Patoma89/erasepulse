@@ -21,6 +21,7 @@ interface SidebarProps {
   onOpenUpdates: () => void;
   availableUpdateVersion?: string | null;
   appCount: number;
+  appVersion: string;
 }
 
 const NAV_ITEMS: {
@@ -44,6 +45,7 @@ export function Sidebar({
   onOpenUpdates,
   availableUpdateVersion,
   appCount,
+  appVersion,
 }: SidebarProps) {
   const currentSkin = getSkinById(skinId);
 
@@ -156,7 +158,7 @@ export function Sidebar({
                   {isAdmin ? "Admin" : "Estándar"}
                 </span>
               )}
-              <span className="ep-accent-text font-semibold">v1.0.0</span>
+              <span className="ep-accent-text font-semibold">v{appVersion}</span>
             </span>
           </div>
           <button

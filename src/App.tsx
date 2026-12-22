@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   RefreshCw,
@@ -68,16 +68,20 @@ export function App() {
 
   const [totalFreedBytes, setTotalFreedBytes] = useState(0);
   const [historyRefresh, setHistoryRefresh] = useState(0);
-  const [settings, setSettings] = useState<AppSettings>({
+  const [settings, setSettings] = useState<AppSettings>(() => ({
     deleteMode: "trash",
     autoRestorePoint: false,
     showSystemComponents: false,
     contextMenuEnabled: false,
     skin: getInitialSkin(),
-  });
+  }));
   const [skinId, setSkinId] = useState<SkinId>(() => getInitialSkin());
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
+
+  const loadIdRef = useRef(0);
+  const appsRef = useRef<InstalledApp[]>(apps);
+  appsRef.current = apps;
 
   useEffect(() => {
     applySkinToDocument(skinId);
@@ -94,10 +98,12 @@ export function App() {
   }, []);
 
   const loadInventory = useCallback(async () => {
+    const runId = ++loadIdRef.current;
     setLoading(true);
     setError(null);
     try {
       const inv = await getInstalledApps();
+      if (loadIdRef.current !== runId) return;
       setApps(inv.apps);
       setIsAdmin(inv.isAdmin);
       setScannedAt(inv.scannedAt);
@@ -109,6 +115,7 @@ export function App() {
           inv.initialTargetPath,
           inv.apps,
         );
+        if (loadIdRef.current !== runId) return;
         if (matchedId) {
           const found = inv.apps.find((a) => a.id === matchedId);
           if (found) {
@@ -128,6 +135,7 @@ export function App() {
       for (let i = 0; i < inv.apps.length; i += chunkSize) {
         const batch = inv.apps.slice(i, i + chunkSize);
         const entries = await hydrateAppDetails(batch);
+        if (loadIdRef.current !== runId) return;
         const byId = new Map(entries.map((e) => [e.id, e]));
         setApps((prev) =>
           prev.map((a) => {
@@ -143,10 +151,14 @@ export function App() {
         );
       }
     } catch (err) {
-      setError(String(err));
+      if (loadIdRef.current === runId) {
+        setError(String(err));
+      }
     } finally {
-      setLoading(false);
-      setHydrating(false);
+      if (loadIdRef.current === runId) {
+        setLoading(false);
+        setHydrating(false);
+      }
     }
   }, []);
 
@@ -168,59 +180,77 @@ export function App() {
       .catch(() => {});
   }, [loadInventory, refreshJournal]);
 
-  // Tauri v2 native Drag & Drop for .exe / .lnk
+  // Tauri v2 native Drag & Drop for .exe / .lnk (registered once using appsRef)
   useEffect(() => {
-    const unlistenEnter = listen("tauri://drag-enter", () =>
-      setIsDragging(true),
-    );
-    const unlistenLeave = listen("tauri://drag-leave", () =>
-      setIsDragging(false),
-    );
-    const unlistenDrop = listen<{ paths: string[] }>(
-      "tauri://drag-drop",
-      async (event) => {
-        setIsDragging(false);
-        const first = event.payload?.paths?.[0];
-        if (!first) return;
-        setDropMessage(null);
-        try {
-          const matchedId = await resolveDroppedTarget(first, apps);
-          if (matchedId) {
-            const found = apps.find((a) => a.id === matchedId);
-            if (found) {
-              setActiveTab("apps");
-              setSelectedApp(found);
-              setUninstallQueue({ queue: [found], scanOnly: false });
-              return;
+    let cancelled = false;
+    const unlisteners: Array<() => void> = [];
+
+    const register = async () => {
+      const [uEnter, uLeave, uDrop] = await Promise.all([
+        listen("tauri://drag-enter", () => setIsDragging(true)),
+        listen("tauri://drag-leave", () => setIsDragging(false)),
+        listen<{ paths: string[] }>("tauri://drag-drop", async (event) => {
+          setIsDragging(false);
+          const first = event.payload?.paths?.[0];
+          if (!first) return;
+          setDropMessage(null);
+          try {
+            const currentApps = appsRef.current;
+            const matchedId = await resolveDroppedTarget(first, currentApps);
+            if (matchedId) {
+              const found = currentApps.find((a) => a.id === matchedId);
+              if (found) {
+                setActiveTab("apps");
+                setSelectedApp(found);
+                setUninstallQueue({ queue: [found], scanOnly: false });
+                return;
+              }
             }
+            setDropMessage(
+              `No se encontró una app instalada asociada a "${first}" (puede ser un ejecutable portable).`,
+            );
+          } catch (err) {
+            setDropMessage(String(err));
           }
-          setDropMessage(
-            `No se encontró una app instalada asociada a "${first}" (puede ser un ejecutable portable).`,
-          );
-        } catch (err) {
-          setDropMessage(String(err));
-        }
-      },
-    );
+        }),
+      ]);
+
+      if (cancelled) {
+        uEnter();
+        uLeave();
+        uDrop();
+      } else {
+        unlisteners.push(uEnter, uLeave, uDrop);
+      }
+    };
+
+    void register();
 
     return () => {
-      void unlistenEnter.then((u) => u());
-      void unlistenLeave.then((u) => u());
-      void unlistenDrop.then((u) => u());
+      cancelled = true;
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
     };
-  }, [apps]);
+  }, []);
 
-  const handleChangeSkin = (id: SkinId) => {
+  const handleChangeSkin = useCallback((id: SkinId) => {
     setSkinId(id);
     applySkinToDocument(id);
-    setSettings((prev) => ({ ...prev, skin: id }));
-  };
+    setSettings((prev) => {
+      const next = { ...prev, skin: id };
+      void saveSettings(next).catch(() => {});
+      return next;
+    });
+  }, []);
 
-  const handleToggleSystem = (val: boolean) => {
-    const next = { ...settings, showSystemComponents: val };
-    setSettings(next);
-    void saveSettings(next).catch(() => {});
-  };
+  const handleToggleSystem = useCallback((val: boolean) => {
+    setSettings((prev) => {
+      const next = { ...prev, showSystemComponents: val };
+      void saveSettings(next).catch(() => {});
+      return next;
+    });
+  }, []);
 
   const header = TAB_HEADERS[activeTab];
 
@@ -238,6 +268,7 @@ export function App() {
           updateInfo?.hasUpdate ? updateInfo.latestVersion : null
         }
         appCount={apps.length}
+        appVersion={updateInfo?.currentVersion ?? "1.0.1"}
       />
 
       <main className="flex-1 min-w-0 min-h-0 p-6 flex flex-col gap-4 overflow-hidden">

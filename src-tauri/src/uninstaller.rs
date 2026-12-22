@@ -109,9 +109,8 @@ pub fn run_official_uninstaller(
             .package_full_name
             .as_deref()
             .ok_or_else(|| "Falta el PackageFullName de la app Store.".to_string())?;
-        let escaped = pkg.replace('\'', "''");
-        let cmd = format!("Remove-AppxPackage -Package '{escaped}' -ErrorAction Stop");
-        let out = win32::run_powershell_with_timeout(&cmd, 180)?;
+        let cmd = "Remove-AppxPackage -Package $env:EP_APPX_PKG -ErrorAction Stop";
+        let out = win32::run_powershell_with_env_and_timeout(cmd, &[("EP_APPX_PKG", pkg)], 180)?;
         let ok = out.exit_code == Some(0);
         return Ok(UninstallRunResult {
             success: ok,
@@ -285,4 +284,53 @@ fn split_args(tail: &str) -> Vec<String> {
         args.push(current);
     }
     args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_windows_command_line_handles_quoted_and_unquoted() {
+        let (exe, args) =
+            parse_windows_command_line("\"C:\\Program Files\\My App\\uninstall.exe\" /S --force")
+                .unwrap();
+        assert_eq!(exe, "C:\\Program Files\\My App\\uninstall.exe");
+        assert_eq!(args, vec!["/S".to_string(), "--force".to_string()]);
+
+        let (exe2, args2) =
+            parse_windows_command_line("C:\\Tools\\unins000.exe /VERYSILENT /NORESTART").unwrap();
+        assert_eq!(exe2, "C:\\Tools\\unins000.exe");
+        assert_eq!(args2, vec!["/VERYSILENT".to_string(), "/NORESTART".to_string()]);
+
+        let (exe3, args3) =
+            parse_windows_command_line("msiexec.exe /x {12345678-1234-1234-1234-1234567890AB}")
+                .unwrap();
+        assert_eq!(exe3, "msiexec.exe");
+        assert_eq!(
+            args3,
+            vec!["/x".to_string(), "{12345678-1234-1234-1234-1234567890AB}".to_string()]
+        );
+
+        assert!(parse_windows_command_line("   ").is_none());
+    }
+
+    #[test]
+    fn extract_msi_guid_finds_guid_from_uninstall_or_regkey() {
+        assert_eq!(
+            extract_msi_guid(
+                Some("MsiExec.exe /I{ABCDEF12-3456-7890-ABCD-EF1234567890}"),
+                None
+            ),
+            Some("{ABCDEF12-3456-7890-ABCD-EF1234567890}".to_string())
+        );
+        assert_eq!(
+            extract_msi_guid(
+                None,
+                Some("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{11111111-2222-3333-4444-555555555555}")
+            ),
+            Some("{11111111-2222-3333-4444-555555555555}".to_string())
+        );
+        assert_eq!(extract_msi_guid(Some("uninstall.exe"), None), None);
+    }
 }

@@ -49,10 +49,12 @@ export function OrphansView({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
 
-  const runScan = async () => {
+  const runScan = async (preserveOutcome = false) => {
     setScanning(true);
     setError(null);
-    setCleanupOutcome(null);
+    if (!preserveOutcome) {
+      setCleanupOutcome(null);
+    }
     try {
       const res = await scanOrphanedLeftovers(apps);
       setResult(res);
@@ -138,7 +140,7 @@ export function OrphansView({
       });
       setCleanupOutcome(res);
       onAfterCleanup();
-      await runScan();
+      await runScan(true);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -269,7 +271,7 @@ export function OrphansView({
                   <div
                     key={item.id}
                     onClick={() => toggle(item.id)}
-                    className="p-4 flex items-start gap-3 hover:bg-white/[0.035] cursor-pointer transition-colors"
+                    className="ep-virtual-row p-4 flex items-start gap-3 hover:bg-white/[0.035] cursor-pointer transition-colors"
                   >
                     <div className="pt-0.5 shrink-0">
                       {checked ? (

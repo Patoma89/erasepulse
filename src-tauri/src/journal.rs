@@ -1,6 +1,9 @@
 use crate::models::{JournalEntry, JournalSummary};
 use crate::safety;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+static JOURNAL_LOCK: Mutex<()> = Mutex::new(());
 
 fn journal_file_path() -> PathBuf {
     safety::app_data_dir().join("journal.json")
@@ -29,6 +32,9 @@ pub fn save_journal_atomic(path: &Path, entries: &[JournalEntry]) -> Result<(), 
 }
 
 pub fn append_entry(entry: JournalEntry) -> Result<(), String> {
+    let _guard = JOURNAL_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let path = journal_file_path();
     let mut entries = load_journal_from(&path);
     entries.insert(0, entry);

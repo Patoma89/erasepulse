@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { ArrowDownToLine, CheckCircle2, ExternalLink, Loader2, X } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { ArrowDownToLine, CheckCircle2, ExternalLink, Loader2, RefreshCw, X } from "lucide-react";
 import { checkAppUpdate, openExternalUrl } from "../lib/tauri";
 import type { UpdateInfo } from "../types/erase";
 
@@ -12,20 +12,29 @@ export function UpdateModal({ initialInfo, onClose }: UpdateModalProps) {
   const [info, setInfo] = useState<UpdateInfo | null>(initialInfo);
   const [loading, setLoading] = useState(!initialInfo);
 
-  useEffect(() => {
-    let mounted = true;
+  const checkNow = useCallback(async () => {
     setLoading(true);
-    checkAppUpdate()
-      .then((res) => {
-        if (mounted) setInfo(res);
-      })
-      .finally(() => {
-        if (mounted) setLoading(false);
-      });
-    return () => {
-      mounted = false;
-    };
+    try {
+      const res = await checkAppUpdate();
+      setInfo(res);
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    if (!initialInfo) {
+      void checkNow();
+    }
+  }, [initialInfo, checkNow]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
@@ -82,20 +91,30 @@ export function UpdateModal({ initialInfo, onClose }: UpdateModalProps) {
               </p>
             )}
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex flex-wrap justify-between items-center gap-2 pt-2">
               <button
-                onClick={onClose}
-                className="px-4 py-2 rounded-xl bg-white/6 hover:bg-white/12 text-zinc-200 cursor-pointer"
+                onClick={() => void checkNow()}
+                disabled={loading}
+                className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-zinc-300 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
-                Cerrar
+                <RefreshCw className="w-3.5 h-3.5" />
+                Comprobar ahora
               </button>
-              <button
-                onClick={() => void openExternalUrl(info.releaseUrl)}
-                className="px-4 py-2 rounded-xl ep-accent-btn font-semibold flex items-center gap-1.5 cursor-pointer"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                Abrir en GitHub
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={onClose}
+                  className="px-4 py-2 rounded-xl bg-white/6 hover:bg-white/12 text-zinc-200 cursor-pointer"
+                >
+                  Cerrar
+                </button>
+                <button
+                  onClick={() => void openExternalUrl(info.releaseUrl)}
+                  className="px-4 py-2 rounded-xl ep-accent-btn font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Abrir en GitHub
+                </button>
+              </div>
             </div>
           </div>
         ) : null}

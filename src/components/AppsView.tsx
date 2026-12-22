@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -33,6 +33,8 @@ interface AppsViewProps {
 type FilterKind = "all" | AppSource | "broken";
 type SortKind = "size" | "name" | "date";
 
+const NAME_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base" });
+
 export function AppsView({
   apps,
   loading,
@@ -46,7 +48,8 @@ export function AppsView({
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<FilterKind>("all");
   const [sortBy, setSortBy] = useState<SortKind>("size");
-  const [batchIds, setBatchIds] = useState<string[]>([]);
+  const [batchIds, setBatchIds] = useState<Set<string>>(() => new Set());
+  const deferredQuery = useDeferredValue(query);
 
   const visibleBase = useMemo(
     () =>
@@ -55,19 +58,30 @@ export function AppsView({
   );
 
   const counts = useMemo(() => {
-    return {
-      all: visibleBase.length,
-      win32: visibleBase.filter((a) => a.source === "win32").length,
-      msi: visibleBase.filter((a) => a.source === "msi").length,
-      store: visibleBase.filter((a) => a.source === "store").length,
-      game: visibleBase.filter((a) => a.source === "game").length,
-      broken: visibleBase.filter((a) => a.isBroken).length,
-      hiddenSystem: apps.filter((a) => a.isSystemComponent).length,
-    };
-  }, [visibleBase, apps]);
+    let all = 0;
+    let win32 = 0;
+    let msi = 0;
+    let store = 0;
+    let game = 0;
+    let broken = 0;
+    let hiddenSystem = 0;
+    for (const a of apps) {
+      if (a.isSystemComponent) {
+        hiddenSystem++;
+        if (!showSystemComponents) continue;
+      }
+      all++;
+      if (a.source === "win32") win32++;
+      else if (a.source === "msi") msi++;
+      else if (a.source === "store") store++;
+      else if (a.source === "game") game++;
+      if (a.isBroken) broken++;
+    }
+    return { all, win32, msi, store, game, broken, hiddenSystem };
+  }, [apps, showSystemComponents]);
 
   const filteredApps = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = deferredQuery.trim().toLowerCase();
     const list = visibleBase.filter((a) => {
       if (filter === "broken" && !a.isBroken) return false;
       if (
@@ -91,13 +105,13 @@ export function AppsView({
       if (sortBy === "date") {
         return (b.installDate ?? "").localeCompare(a.installDate ?? "");
       }
-      return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+      return NAME_COLLATOR.compare(a.name, b.name);
     });
     return list;
-  }, [visibleBase, filter, query, sortBy]);
+  }, [visibleBase, filter, deferredQuery, sortBy]);
 
   const batchApps = useMemo(
-    () => apps.filter((a) => batchIds.includes(a.id)),
+    () => apps.filter((a) => batchIds.has(a.id)),
     [apps, batchIds],
   );
   const batchBytes = useMemo(
@@ -106,9 +120,12 @@ export function AppsView({
   );
 
   const toggleBatch = (id: string) => {
-    setBatchIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-    );
+    setBatchIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   };
 
   return (
@@ -214,7 +231,7 @@ export function AppsView({
             <div className="divide-y divide-white/6 flex-1 min-h-0 overflow-y-auto">
               {filteredApps.map((app) => {
                 const isSelected = selectedApp?.id === app.id;
-                const isChecked = batchIds.includes(app.id);
+                const isChecked = batchIds.has(app.id);
                 const bytes = getAppEffectiveBytes(app);
                 const monogram = app.name.trim().slice(0, 2).toUpperCase() || "AP";
 
@@ -222,7 +239,7 @@ export function AppsView({
                   <div
                     key={app.id}
                     onClick={() => onSelectApp(app)}
-                    className={`flex items-center justify-between gap-3 px-4 py-3 transition-colors cursor-pointer ${
+                    className={`ep-virtual-row flex items-center justify-between gap-3 px-4 py-3 transition-colors cursor-pointer ${
                       isSelected
                         ? "bg-white/[0.07]"
                         : "hover:bg-white/[0.035]"
@@ -335,7 +352,7 @@ export function AppsView({
           <button
             onClick={() => {
               const q = [...batchApps];
-              setBatchIds([]);
+              setBatchIds(new Set());
               onStartUninstall(q, false);
             }}
             className="px-4 py-2 rounded-xl ep-accent-btn text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-lg"
@@ -344,7 +361,7 @@ export function AppsView({
             Desinstalar lote
           </button>
           <button
-            onClick={() => setBatchIds([])}
+            onClick={() => setBatchIds(new Set())}
             className="px-3 py-2 rounded-xl bg-white/6 hover:bg-white/12 text-xs text-zinc-300 cursor-pointer"
           >
             Limpiar

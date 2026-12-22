@@ -1,8 +1,11 @@
 use crate::models::AppSettings;
 use crate::safety;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use winreg::enums::*;
 use winreg::RegKey;
+
+static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
 
 fn settings_file_path() -> PathBuf {
     safety::app_data_dir().join("settings.json")
@@ -19,6 +22,9 @@ pub fn load_settings() -> AppSettings {
 }
 
 pub fn save_settings(mut settings: AppSettings) -> Result<AppSettings, String> {
+    let _guard = SETTINGS_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     toggle_context_menu(settings.context_menu_enabled)?;
     settings.context_menu_enabled = is_context_menu_registered();
 

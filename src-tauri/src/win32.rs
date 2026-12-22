@@ -126,18 +126,25 @@ pub fn open_regedit_at(key_path: &str) -> Result<(), String> {
     use winreg::enums::*;
     use winreg::RegKey;
 
-    let normalized = normalize_reg_key_for_regedit(key_path);
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let (regedit_key, _) = hkcu
         .create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Applets\\Regedit")
         .map_err(|e| format!("No se pudo preparar Regedit: {e}"))?;
+    let existing_last: Option<String> = regedit_key.get_value("LastKey").ok();
+    let root_prefix = existing_last
+        .as_deref()
+        .and_then(|s| s.split('\\').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("HKEY_LOCAL_MACHINE") && !s.eq_ignore_ascii_case("HKEY_CURRENT_USER") && !s.eq_ignore_ascii_case("HKEY_CLASSES_ROOT"))
+        .unwrap_or("Computer");
+    let normalized = normalize_reg_key_for_regedit(key_path, root_prefix);
     regedit_key
         .set_value("LastKey", &normalized)
         .map_err(|e| format!("No se pudo establecer LastKey: {e}"))?;
     shell_open("regedit.exe", None)
 }
 
-fn normalize_reg_key_for_regedit(key: &str) -> String {
+fn normalize_reg_key_for_regedit(key: &str, root_prefix: &str) -> String {
     let trimmed = key.trim();
     let expanded = if let Some(rest) = trimmed.strip_prefix("HKLM\\") {
         format!("HKEY_LOCAL_MACHINE\\{rest}")
@@ -151,7 +158,9 @@ fn normalize_reg_key_for_regedit(key: &str) -> String {
     if expanded.starts_with("Equipo\\") || expanded.starts_with("Computer\\") {
         expanded
     } else {
-        format!("Equipo\\{expanded}")
+        let prefix = root_prefix.trim().trim_end_matches('\\');
+        let effective = if prefix.is_empty() { "Computer" } else { prefix };
+        format!("{effective}\\{expanded}")
     }
 }
 
@@ -168,11 +177,24 @@ pub fn run_command_with_timeout(
     timeout_secs: u64,
     no_window: bool,
 ) -> Result<CmdOutput, String> {
+    run_command_with_env_and_timeout(program, args, &[], timeout_secs, no_window)
+}
+
+pub fn run_command_with_env_and_timeout(
+    program: &str,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    timeout_secs: u64,
+    no_window: bool,
+) -> Result<CmdOutput, String> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
     if no_window {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
@@ -232,12 +254,21 @@ pub fn run_command_with_timeout(
 }
 
 pub fn run_powershell_with_timeout(script: &str, timeout_secs: u64) -> Result<CmdOutput, String> {
+    run_powershell_with_env_and_timeout(script, &[], timeout_secs)
+}
+
+pub fn run_powershell_with_env_and_timeout(
+    script: &str,
+    envs: &[(&str, &str)],
+    timeout_secs: u64,
+) -> Result<CmdOutput, String> {
     let wrapped = format!(
         "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; {script}"
     );
-    run_command_with_timeout(
+    run_command_with_env_and_timeout(
         "powershell.exe",
         &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &wrapped],
+        envs,
         timeout_secs,
         true,
     )
@@ -349,11 +380,12 @@ pub fn create_restore_point(description: &str) -> Result<String, String> {
     if !is_elevated() {
         return Err("Se requieren permisos de Administrador para crear un Punto de Restauración.".to_string());
     }
-    let clean_desc = description.replace('\'', "").replace('"', "");
-    let cmd = format!(
-        "Enable-ComputerRestore -Drive \"$env:SystemDrive\" -ErrorAction SilentlyContinue; Checkpoint-Computer -Description '{clean_desc}' -RestorePointType 'APPLICATION_UNINSTALL' -ErrorAction Stop"
-    );
-    let out = run_powershell_with_timeout(&cmd, 60)?;
+    let clean_desc: String = description
+        .chars()
+        .filter(|c| !matches!(c, '\r' | '\n' | '\0' | '\'' | '"'))
+        .collect();
+    let cmd = "Enable-ComputerRestore -Drive \"$env:SystemDrive\" -ErrorAction SilentlyContinue; Checkpoint-Computer -Description $env:EP_RESTORE_DESC -RestorePointType 'APPLICATION_UNINSTALL' -ErrorAction Stop";
+    let out = run_powershell_with_env_and_timeout(cmd, &[("EP_RESTORE_DESC", &clean_desc)], 60)?;
     if out.exit_code == Some(0) {
         return Ok(format!("Punto de Restauración '{clean_desc}' creado correctamente."));
     }
@@ -395,6 +427,7 @@ pub fn clean_exe_path_from_spec(spec: &str) -> Option<String> {
 
 pub fn extract_icon_data_url(icon_spec: Option<&str>, install_location: Option<&str>) -> Option<String> {
     let mut target_path = icon_spec.and_then(clean_exe_path_from_spec);
+    let mut used_fallback = false;
     if target_path.as_ref().map_or(true, |p| !Path::new(p).exists()) {
         if let Some(loc) = install_location {
             let loc_path = Path::new(loc);
@@ -412,6 +445,7 @@ pub fn extract_icon_data_url(icon_spec: Option<&str>, install_location: Option<&
                                         .to_ascii_lowercase();
                                     if !name.contains("unins") && !name.contains("crash") && !name.contains("update") {
                                         target_path = Some(p.to_string_lossy().to_string());
+                                        used_fallback = true;
                                         break;
                                     }
                                 }
@@ -428,10 +462,14 @@ pub fn extract_icon_data_url(icon_spec: Option<&str>, install_location: Option<&
         return None;
     }
 
-    let icon_index: i32 = icon_spec
-        .and_then(|s| s.rsplit(',').next())
-        .and_then(|n| n.trim().parse::<i32>().ok())
-        .unwrap_or(0);
+    let icon_index: i32 = if used_fallback {
+        0
+    } else {
+        icon_spec
+            .and_then(|s| s.rsplit(',').next())
+            .and_then(|n| n.trim().parse::<i32>().ok())
+            .unwrap_or(0)
+    };
 
     unsafe {
         let wide = to_wide(&path_str);
@@ -546,4 +584,46 @@ unsafe fn hicon_to_png_bytes(hicon: HICON) -> Option<Vec<u8>> {
         writer.write_image_data(&pixels).ok()?;
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_exe_path_from_spec_parses_common_formats() {
+        assert_eq!(
+            clean_exe_path_from_spec("\"C:\\Program Files\\App\\app.exe\",0"),
+            Some("C:\\Program Files\\App\\app.exe".to_string())
+        );
+        assert_eq!(
+            clean_exe_path_from_spec("C:\\Tools\\demo.exe,2"),
+            Some("C:\\Tools\\demo.exe".to_string())
+        );
+        assert_eq!(
+            clean_exe_path_from_spec("C:\\Tools\\demo.exe /silent"),
+            Some("C:\\Tools\\demo.exe".to_string())
+        );
+        assert_eq!(
+            clean_exe_path_from_spec("C:\\Tools\\icon.ico,0"),
+            Some("C:\\Tools\\icon.ico".to_string())
+        );
+        assert_eq!(clean_exe_path_from_spec("   "), None);
+    }
+
+    #[test]
+    fn normalize_reg_key_for_regedit_uses_provided_root_prefix() {
+        assert_eq!(
+            normalize_reg_key_for_regedit("HKLM\\SOFTWARE\\Demo", "Computer"),
+            "Computer\\HKEY_LOCAL_MACHINE\\SOFTWARE\\Demo"
+        );
+        assert_eq!(
+            normalize_reg_key_for_regedit("HKCU\\Software\\Demo", "Equipo"),
+            "Equipo\\HKEY_CURRENT_USER\\Software\\Demo"
+        );
+        assert_eq!(
+            normalize_reg_key_for_regedit("Equipo\\HKEY_LOCAL_MACHINE\\SOFTWARE\\Demo", "Computer"),
+            "Equipo\\HKEY_LOCAL_MACHINE\\SOFTWARE\\Demo"
+        );
+    }
 }

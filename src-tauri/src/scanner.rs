@@ -224,16 +224,42 @@ pub fn scan_residuals(
         }
     }
 
-    // 4. Shortcuts pointing to InstallLocation or matching product name when target missing
-    scan_app_shortcuts(app, &product_tokens, &mut seen_paths, &mut items);
+    // Run independent PowerShell queries (shortcuts + services/tasks) in parallel with filesystem & registry scan
+    let (shortcuts_res, svc_tasks_res) = std::thread::scope(|s| {
+        let h_lnk = s.spawn(collect_all_shortcuts);
+        let h_svc = s.spawn(|| {
+            if let Some(ref loc) = app.install_location {
+                if loc.len() > 4 {
+                    return collect_app_services_and_tasks(loc);
+                }
+            }
+            Vec::new()
+        });
 
-    // 5. Registry leftovers
-    scan_app_registry(app, &product_tokens, &pub_norm, &sibling_apps, &mut seen_paths, &mut items);
+        // 4. Shortcuts are merged after scope finishes
+        // 5. Registry leftovers
+        scan_app_registry(app, &product_tokens, &pub_norm, &sibling_apps, &mut seen_paths, &mut items);
 
-    // 6. Services & Scheduled Tasks pointing to missing InstallLocation
-    if let Some(ref loc) = app.install_location {
-        if loc.len() > 4 {
-            scan_app_services_and_tasks(loc, &mut seen_paths, &mut items);
+        (
+            h_lnk.join().unwrap_or_default(),
+            h_svc.join().unwrap_or_default(),
+        )
+    });
+
+    // 4. Merge shortcuts pointing to InstallLocation or matching product name when target missing
+    merge_app_shortcuts(app, &product_tokens, &shortcuts_res, &mut seen_paths, &mut items);
+
+    // 6. Merge Services & Scheduled Tasks pointing to missing InstallLocation
+    for item in svc_tasks_res {
+        let dedup_key = match item.kind {
+            ResidualKind::Service => format!("svc::{}", item.path).to_ascii_lowercase(),
+            ResidualKind::ScheduledTask => format!("task::{}", item.path).to_ascii_lowercase(),
+            _ => item.path.to_ascii_lowercase(),
+        };
+        if seen_paths.insert(dedup_key) {
+            let mut next = item;
+            next.id = format!("res_{}", items.len() + 1);
+            items.push(next);
         }
     }
 
@@ -415,9 +441,10 @@ $out = foreach ($d in $dirs) {
         .collect()
 }
 
-fn scan_app_shortcuts(
+fn merge_app_shortcuts(
     app: &InstalledApp,
     product_tokens: &[String],
+    shortcuts: &[(String, String)],
     seen_paths: &mut HashSet<String>,
     items: &mut Vec<ResidualItem>,
 ) {
@@ -427,31 +454,31 @@ fn scan_app_shortcuts(
         .map(safety::normalize_path_key)
         .filter(|s| s.len() > 4);
 
-    for (lnk, target) in collect_all_shortcuts() {
-        let target_norm = safety::normalize_path_key(&target);
+    for (lnk, target) in shortcuts {
+        let target_norm = safety::normalize_path_key(target);
         let points_to_app = loc_norm
             .as_ref()
             .map_or(false, |loc| target_norm.starts_with(&format!("{loc}\\")) || target_norm == *loc);
-        let lnk_stem = Path::new(&lnk)
+        let lnk_stem = Path::new(lnk)
             .file_stem()
             .and_then(|s| s.to_str())
             .map(normalize_token)
             .unwrap_or_default();
         let name_match = !lnk_stem.is_empty() && product_tokens.iter().any(|t| lnk_stem == *t);
 
-        if (points_to_app || name_match) && !Path::new(&target).exists() {
-            if safety::is_path_forbidden(&lnk).is_none()
-                && seen_paths.insert(safety::normalize_path_key(&lnk))
+        if (points_to_app || name_match) && !Path::new(target).exists() {
+            if safety::is_path_forbidden(lnk).is_none()
+                && seen_paths.insert(safety::normalize_path_key(lnk))
             {
-                let sz = std::fs::metadata(&lnk).map(|m| m.len()).unwrap_or(0);
+                let sz = std::fs::metadata(lnk).map(|m| m.len()).unwrap_or(0);
                 items.push(ResidualItem {
                     id: format!("res_{}", items.len() + 1),
                     kind: ResidualKind::Shortcut,
                     path: lnk.clone(),
-                    display_name: Path::new(&lnk)
+                    display_name: Path::new(lnk)
                         .file_name()
                         .and_then(|n| n.to_str())
-                        .unwrap_or(&lnk)
+                        .unwrap_or(lnk)
                         .to_string(),
                     size_bytes: sz,
                     confidence: ConfidenceLevel::Safe,
@@ -639,15 +666,15 @@ fn scan_app_registry(
     }
 }
 
-fn scan_app_services_and_tasks(
-    install_location: &str,
-    seen_paths: &mut HashSet<String>,
-    items: &mut Vec<ResidualItem>,
-) {
+fn collect_app_services_and_tasks(install_location: &str) -> Vec<ResidualItem> {
+    let mut items = Vec::new();
     let loc_norm = safety::normalize_path_key(install_location);
     let root = RegKey::predef(HKEY_LOCAL_MACHINE);
     if let Ok(svcs) = root.open_subkey_with_flags("SYSTEM\\CurrentControlSet\\Services", KEY_READ) {
         for svc_name in svcs.enum_keys().flatten() {
+            if safety::is_service_forbidden(&svc_name).is_some() {
+                continue;
+            }
             let Ok(sk) = svcs.open_subkey_with_flags(&svc_name, KEY_READ) else {
                 continue;
             };
@@ -660,9 +687,9 @@ fn scan_app_services_and_tasks(
                 let exe_missing = win32::clean_exe_path_from_spec(&img)
                     .map(|p| !Path::new(&p).exists())
                     .unwrap_or(false);
-                if exe_missing && seen_paths.insert(format!("svc::{svc_name}").to_ascii_lowercase()) {
+                if exe_missing {
                     items.push(ResidualItem {
-                        id: format!("res_{}", items.len() + 1),
+                        id: String::new(),
                         kind: ResidualKind::Service,
                         path: svc_name.clone(),
                         display_name: format!("Servicio huérfano: {svc_name}"),
@@ -679,11 +706,8 @@ fn scan_app_services_and_tasks(
     }
 
     // Scheduled tasks pointing to InstallLocation
-    let escaped = loc_norm.replace('\'', "''");
-    let ps = format!(
-        "$ErrorActionPreference='SilentlyContinue'; Get-ScheduledTask | Where-Object {{ $_.TaskPath -notlike '\\Microsoft\\*' }} | ForEach-Object {{ $acts = ($_.Actions | ForEach-Object {{ $_.Execute + ' ' + $_.Arguments }}) -join ' '; if ($acts.ToLower().Contains('{escaped}')) {{ [PSCustomObject]@{{ TaskName = $_.TaskName; TaskPath = $_.TaskPath; Execute = $acts }} }} }} | ConvertTo-Json -Compress"
-    );
-    if let Ok(out) = win32::run_powershell_with_timeout(&ps, 12) {
+    let ps = "$ErrorActionPreference='SilentlyContinue'; $target=$env:EP_LOC_NORM; Get-ScheduledTask | Where-Object { $_.TaskPath -notlike '\\Microsoft\\*' } | ForEach-Object { $acts = ($_.Actions | ForEach-Object { $_.Execute + ' ' + $_.Arguments }) -join ' '; if ($acts.ToLower().Contains($target)) { [PSCustomObject]@{ TaskName = $_.TaskName; TaskPath = $_.TaskPath; Execute = $acts } } } | ConvertTo-Json -Compress";
+    if let Ok(out) = win32::run_powershell_with_env_and_timeout(ps, &[("EP_LOC_NORM", &loc_norm)], 12) {
         let text = out.stdout.trim();
         if !text.is_empty() && text != "null" {
             #[derive(Deserialize)]
@@ -702,11 +726,11 @@ fn scan_app_services_and_tasks(
             };
             for r in rows {
                 let full_task = format!("{}{}", r.task_path, r.task_name);
-                if seen_paths.insert(format!("task::{full_task}").to_ascii_lowercase()) {
+                if safety::is_scheduled_task_forbidden(&full_task).is_none() {
                     items.push(ResidualItem {
-                        id: format!("res_{}", items.len() + 1),
+                        id: String::new(),
                         kind: ResidualKind::ScheduledTask,
-                        path: full_task.clone(),
+                        path: full_task,
                         display_name: format!("Tarea programada: {}", r.task_name),
                         size_bytes: 0,
                         confidence: ConfidenceLevel::Safe,
@@ -719,6 +743,7 @@ fn scan_app_services_and_tasks(
             }
         }
     }
+    items
 }
 
 pub fn execute_cleanup(req: CleanupRequest) -> Result<CleanupResult, String> {
@@ -806,88 +831,114 @@ pub fn execute_cleanup(req: CleanupRequest) -> Result<CleanupResult, String> {
                 }
             }
             ResidualKind::Service => {
-                let stop_res = win32::run_command_with_timeout("sc.exe", &["stop", &item.path], 10, true);
-                let _ = stop_res;
-                match win32::run_command_with_timeout("sc.exe", &["delete", &item.path], 10, true) {
-                    Ok(out) if out.exit_code == Some(0) => {
-                        removed_count += 1;
-                        CleanupItemOutcome {
-                            id: item.id.clone(),
-                            path: item.path.clone(),
-                            kind: item.kind,
-                            deleted: true,
-                            deferred_reboot: false,
-                            freed_bytes: 0,
-                            error: None,
-                        }
+                if let Some(reason) = safety::is_service_forbidden(&item.path) {
+                    failed_count += 1;
+                    CleanupItemOutcome {
+                        id: item.id.clone(),
+                        path: item.path.clone(),
+                        kind: item.kind,
+                        deleted: false,
+                        deferred_reboot: false,
+                        freed_bytes: 0,
+                        error: Some(reason.to_string()),
                     }
-                    Ok(out) => {
-                        failed_count += 1;
-                        CleanupItemOutcome {
-                            id: item.id.clone(),
-                            path: item.path.clone(),
-                            kind: item.kind,
-                            deleted: false,
-                            deferred_reboot: false,
-                            freed_bytes: 0,
-                            error: Some(format!("sc.exe delete falló (requiere Admin): {}", out.stdout.trim())),
+                } else {
+                    let stop_res = win32::run_command_with_timeout("sc.exe", &["stop", &item.path], 10, true);
+                    let _ = stop_res;
+                    match win32::run_command_with_timeout("sc.exe", &["delete", &item.path], 10, true) {
+                        Ok(out) if out.exit_code == Some(0) => {
+                            removed_count += 1;
+                            CleanupItemOutcome {
+                                id: item.id.clone(),
+                                path: item.path.clone(),
+                                kind: item.kind,
+                                deleted: true,
+                                deferred_reboot: false,
+                                freed_bytes: 0,
+                                error: None,
+                            }
                         }
-                    }
-                    Err(e) => {
-                        failed_count += 1;
-                        CleanupItemOutcome {
-                            id: item.id.clone(),
-                            path: item.path.clone(),
-                            kind: item.kind,
-                            deleted: false,
-                            deferred_reboot: false,
-                            freed_bytes: 0,
-                            error: Some(e),
+                        Ok(out) => {
+                            failed_count += 1;
+                            CleanupItemOutcome {
+                                id: item.id.clone(),
+                                path: item.path.clone(),
+                                kind: item.kind,
+                                deleted: false,
+                                deferred_reboot: false,
+                                freed_bytes: 0,
+                                error: Some(format!("sc.exe delete falló (requiere Admin): {}", out.stdout.trim())),
+                            }
+                        }
+                        Err(e) => {
+                            failed_count += 1;
+                            CleanupItemOutcome {
+                                id: item.id.clone(),
+                                path: item.path.clone(),
+                                kind: item.kind,
+                                deleted: false,
+                                deferred_reboot: false,
+                                freed_bytes: 0,
+                                error: Some(e),
+                            }
                         }
                     }
                 }
             }
             ResidualKind::ScheduledTask => {
-                match win32::run_command_with_timeout(
-                    "schtasks.exe",
-                    &["/Delete", "/TN", &item.path, "/F"],
-                    12,
-                    true,
-                ) {
-                    Ok(out) if out.exit_code == Some(0) => {
-                        removed_count += 1;
-                        CleanupItemOutcome {
-                            id: item.id.clone(),
-                            path: item.path.clone(),
-                            kind: item.kind,
-                            deleted: true,
-                            deferred_reboot: false,
-                            freed_bytes: 0,
-                            error: None,
-                        }
+                if let Some(reason) = safety::is_scheduled_task_forbidden(&item.path) {
+                    failed_count += 1;
+                    CleanupItemOutcome {
+                        id: item.id.clone(),
+                        path: item.path.clone(),
+                        kind: item.kind,
+                        deleted: false,
+                        deferred_reboot: false,
+                        freed_bytes: 0,
+                        error: Some(reason.to_string()),
                     }
-                    Ok(out) => {
-                        failed_count += 1;
-                        CleanupItemOutcome {
-                            id: item.id.clone(),
-                            path: item.path.clone(),
-                            kind: item.kind,
-                            deleted: false,
-                            deferred_reboot: false,
-                            freed_bytes: 0,
-                            error: Some(format!("schtasks falló: {}", out.stderr.trim())),
+                } else {
+                    match win32::run_command_with_timeout(
+                        "schtasks.exe",
+                        &["/Delete", "/TN", &item.path, "/F"],
+                        12,
+                        true,
+                    ) {
+                        Ok(out) if out.exit_code == Some(0) => {
+                            removed_count += 1;
+                            CleanupItemOutcome {
+                                id: item.id.clone(),
+                                path: item.path.clone(),
+                                kind: item.kind,
+                                deleted: true,
+                                deferred_reboot: false,
+                                freed_bytes: 0,
+                                error: None,
+                            }
                         }
-                    }
-                    Err(e) => {
-                        failed_count += 1;
-                        CleanupItemOutcome {
-                            id: item.id.clone(),
-                            path: item.path.clone(),
-                            kind: item.kind,
-                            deleted: false,
-                            deferred_reboot: false,
-                            freed_bytes: 0,
-                            error: Some(e),
+                        Ok(out) => {
+                            failed_count += 1;
+                            CleanupItemOutcome {
+                                id: item.id.clone(),
+                                path: item.path.clone(),
+                                kind: item.kind,
+                                deleted: false,
+                                deferred_reboot: false,
+                                freed_bytes: 0,
+                                error: Some(format!("schtasks falló: {}", out.stderr.trim())),
+                            }
+                        }
+                        Err(e) => {
+                            failed_count += 1;
+                            CleanupItemOutcome {
+                                id: item.id.clone(),
+                                path: item.path.clone(),
+                                kind: item.kind,
+                                deleted: false,
+                                deferred_reboot: false,
+                                freed_bytes: 0,
+                                error: Some(e),
+                            }
                         }
                     }
                 }

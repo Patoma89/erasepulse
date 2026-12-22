@@ -98,7 +98,40 @@ pub fn scan_orphans(installed_apps: &[InstalledApp]) -> OrphanScanResult {
         }
     }
 
-    // 2. Broken shortcuts on Desktop & Start Menu
+    // Run the 4 independent heavy orphan scans concurrently
+    let (broken_shortcuts, orphaned_folders, orphaned_services, orphaned_tasks) =
+        std::thread::scope(|s| {
+            let h_lnk = s.spawn(scan_broken_shortcuts);
+            let h_folders = s.spawn(|| scan_orphaned_folders(installed_apps));
+            let h_svcs = s.spawn(scan_orphaned_services);
+            let h_tasks = s.spawn(scan_orphaned_tasks);
+            (
+                h_lnk.join().unwrap_or_default(),
+                h_folders.join().unwrap_or_default(),
+                h_svcs.join().unwrap_or_default(),
+                h_tasks.join().unwrap_or_default(),
+            )
+        });
+
+    let total_safe_bytes = broken_shortcuts
+        .iter()
+        .chain(orphaned_folders.iter())
+        .filter(|i| i.confidence == ConfidenceLevel::Safe)
+        .map(|i| i.size_bytes)
+        .sum();
+
+    OrphanScanResult {
+        ghost_entries,
+        broken_shortcuts,
+        orphaned_folders,
+        orphaned_services,
+        orphaned_tasks,
+        total_safe_bytes,
+        elapsed_ms: start.elapsed().as_millis() as u64,
+    }
+}
+
+fn scan_broken_shortcuts() -> Vec<ResidualItem> {
     let mut broken_shortcuts = Vec::new();
     for (lnk, target) in collect_all_shortcuts() {
         if target.starts_with("\\\\") || target.trim().is_empty() {
@@ -132,8 +165,10 @@ pub fn scan_orphans(installed_apps: &[InstalledApp]) -> OrphanScanResult {
             }
         }
     }
+    broken_shortcuts
+}
 
-    // 3. Orphaned AppData / ProgramData folders
+fn scan_orphaned_folders(installed_apps: &[InstalledApp]) -> Vec<ResidualItem> {
     let known_tokens = build_known_app_tokens(installed_apps);
     let mut orphaned_folders = Vec::new();
     let mut folder_roots = Vec::new();
@@ -216,12 +251,17 @@ pub fn scan_orphans(installed_apps: &[InstalledApp]) -> OrphanScanResult {
             }
         }
     }
+    orphaned_folders
+}
 
-    // 4. Orphaned Services (non-Microsoft, local path missing)
+fn scan_orphaned_services() -> Vec<ResidualItem> {
     let mut orphaned_services = Vec::new();
     let root_hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     if let Ok(svcs) = root_hklm.open_subkey_with_flags("SYSTEM\\CurrentControlSet\\Services", KEY_READ) {
         for svc_name in svcs.enum_keys().flatten() {
+            if safety::is_service_forbidden(&svc_name).is_some() {
+                continue;
+            }
             let Ok(sk) = svcs.open_subkey_with_flags(&svc_name, KEY_READ) else {
                 continue;
             };
@@ -257,8 +297,10 @@ pub fn scan_orphans(installed_apps: &[InstalledApp]) -> OrphanScanResult {
             }
         }
     }
+    orphaned_services
+}
 
-    // 5. Orphaned Scheduled Tasks (non-Microsoft, local exe missing)
+fn scan_orphaned_tasks() -> Vec<ResidualItem> {
     let mut orphaned_tasks = Vec::new();
     let ps_tasks = r#"
 $ErrorActionPreference='SilentlyContinue'
@@ -301,40 +343,26 @@ $out = Get-ScheduledTask | Where-Object { $_.TaskPath -notlike '\Microsoft\*' } 
                         && !Path::new(&exe).exists()
                     {
                         let full_task = format!("{}{}", r.task_path, r.task_name);
-                        orphaned_tasks.push(ResidualItem {
-                            id: format!("otask_{}", orphaned_tasks.len() + 1),
-                            kind: ResidualKind::ScheduledTask,
-                            path: full_task,
-                            display_name: r.task_name,
-                            size_bytes: 0,
-                            confidence: ConfidenceLevel::Review,
-                            confidence_score: 76,
-                            reason: format!("Tarea programada que apunta a '{exe}', inexistente en disco."),
-                            locked_by: Vec::new(),
-                            selected_by_default: false,
-                        });
+                        if safety::is_scheduled_task_forbidden(&full_task).is_none() {
+                            orphaned_tasks.push(ResidualItem {
+                                id: format!("otask_{}", orphaned_tasks.len() + 1),
+                                kind: ResidualKind::ScheduledTask,
+                                path: full_task,
+                                display_name: r.task_name,
+                                size_bytes: 0,
+                                confidence: ConfidenceLevel::Review,
+                                confidence_score: 76,
+                                reason: format!("Tarea programada que apunta a '{exe}', inexistente en disco."),
+                                locked_by: Vec::new(),
+                                selected_by_default: false,
+                            });
+                        }
                     }
                 }
             }
         }
     }
-
-    let total_safe_bytes = broken_shortcuts
-        .iter()
-        .chain(orphaned_folders.iter())
-        .filter(|i| i.confidence == ConfidenceLevel::Safe)
-        .map(|i| i.size_bytes)
-        .sum();
-
-    OrphanScanResult {
-        ghost_entries,
-        broken_shortcuts,
-        orphaned_folders,
-        orphaned_services,
-        orphaned_tasks,
-        total_safe_bytes,
-        elapsed_ms: start.elapsed().as_millis() as u64,
-    }
+    orphaned_tasks
 }
 
 fn expand_env_vars(s: &str) -> String {
@@ -400,4 +428,26 @@ fn build_known_app_tokens(apps: &[InstalledApp]) -> HashSet<String> {
         }
     }
     set
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expand_env_vars_handles_case_insensitive_vars() {
+        let win = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string());
+        assert_eq!(
+            expand_env_vars("%windir%\\System32\\notepad.exe"),
+            format!("{win}\\System32\\notepad.exe")
+        );
+        assert_eq!(
+            expand_env_vars("\"%WINDIR%\\explorer.exe\""),
+            format!("{win}\\explorer.exe")
+        );
+        assert_eq!(
+            expand_env_vars("C:\\Static\\app.exe"),
+            "C:\\Static\\app.exe"
+        );
+    }
 }

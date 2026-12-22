@@ -81,6 +81,13 @@ const GENERIC_TOKENS: &[&str] = &[
 
 pub fn normalize_path_key(path: &str) -> String {
     let mut s = path.trim().replace('/', "\\").to_ascii_lowercase();
+    if let Some(rest) = s.strip_prefix("\\\\?\\unc\\") {
+        s = format!("\\\\{rest}");
+    } else if let Some(rest) = s.strip_prefix("\\\\?\\") {
+        s = rest.to_string();
+    } else if let Some(rest) = s.strip_prefix("\\\\.\\") {
+        s = rest.to_string();
+    }
     while s.ends_with('\\') && s.len() > 3 {
         s.pop();
     }
@@ -107,7 +114,17 @@ pub fn is_explicitly_generic_name(name: &str) -> bool {
 }
 
 pub fn is_path_forbidden(path: &str) -> Option<&'static str> {
-    let norm = normalize_path_key(path);
+    let raw_trimmed = path.trim();
+    if raw_trimmed.is_empty() {
+        return Some("Ruta vacía.");
+    }
+    if Path::new(raw_trimmed)
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Some("Bloqueado: la ruta contiene segmentos '..' no permitidos.");
+    }
+    let norm = normalize_path_key(raw_trimmed);
     if norm.is_empty() {
         return Some("Ruta vacía.");
     }
@@ -292,6 +309,72 @@ pub fn is_registry_key_forbidden(key: &str) -> Option<&'static str> {
         }
     }
 
+    None
+}
+
+pub fn is_service_forbidden(service_name: &str) -> Option<&'static str> {
+    let trimmed = service_name.trim();
+    if trimmed.is_empty() {
+        return Some("Nombre de servicio vacío.");
+    }
+    if trimmed.starts_with('-')
+        || trimmed.starts_with('/')
+        || trimmed.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\r' | '\n' | '\0'))
+    {
+        return Some("Bloqueado: nombre de servicio inválido.");
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const CRITICAL_SERVICES: &[&str] = &[
+        "wuauserv",
+        "windefend",
+        "mpssvc",
+        "eventlog",
+        "rpcss",
+        "dcomlaunch",
+        "dhcp",
+        "dnscache",
+        "lanmanserver",
+        "lanmanworkstation",
+        "bfe",
+        "cryptsvc",
+        "bits",
+        "trustedinstaller",
+        "sppsvc",
+        "samss",
+        "lsm",
+        "plugplay",
+        "power",
+        "profsvc",
+        "schedule",
+        "winmgmt",
+        "wscsvc",
+        "securityhealthservice",
+        "sense",
+        "wdnisdrv",
+        "wininit",
+        "lsass",
+    ];
+    if CRITICAL_SERVICES.contains(&lower.as_str()) {
+        return Some("Bloqueado: servicio crítico de Windows.");
+    }
+    None
+}
+
+pub fn is_scheduled_task_forbidden(task_path: &str) -> Option<&'static str> {
+    let trimmed = task_path.trim();
+    if trimmed.is_empty() {
+        return Some("Ruta de tarea programada vacía.");
+    }
+    if trimmed.starts_with('/')
+        || trimmed.starts_with('-')
+        || trimmed.chars().any(|c| matches!(c, '"' | '\r' | '\n' | '\0'))
+    {
+        return Some("Bloqueado: ruta de tarea programada inválida.");
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("\\microsoft\\") || lower == "\\microsoft" {
+        return Some("Bloqueado: tarea programada protegida de Microsoft.");
+    }
     None
 }
 
@@ -497,9 +580,19 @@ pub fn export_registry_keys_to_backup(app_name: &str, keys: &[String]) -> Result
         return Ok(None);
     }
 
-    std::fs::write(&final_path, merged.as_bytes())
+    std::fs::write(&final_path, encode_reg_utf16le(&merged))
         .map_err(|e| format!("No se pudo escribir respaldo .reg: {e}"))?;
     Ok(Some(final_path.to_string_lossy().to_string()))
+}
+
+pub fn encode_reg_utf16le(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(2 + text.len() * 2);
+    out.push(0xFF);
+    out.push(0xFE);
+    for unit in text.encode_utf16() {
+        out.extend_from_slice(&unit.to_le_bytes());
+    }
+    out
 }
 
 fn decode_reg_bytes(bytes: &[u8]) -> String {
@@ -554,12 +647,53 @@ pub fn delete_filesystem_item(
         return Err(reason.to_string());
     }
     let p = Path::new(path);
-    if !p.exists() {
-        return Ok(false);
+    let sym_meta = match std::fs::symlink_metadata(p) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("No se pudo inspeccionar '{path}': {e}")),
+    };
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
+    #[cfg(windows)]
+    let (is_reparse, is_dir_attr) = {
+        use std::os::windows::fs::MetadataExt;
+        let attrs = sym_meta.file_attributes();
+        (
+            sym_meta.file_type().is_symlink() || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0,
+            (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0,
+        )
+    };
+    #[cfg(not(windows))]
+    let (is_reparse, is_dir_attr) = (sym_meta.file_type().is_symlink(), sym_meta.is_dir());
+
+    if is_reparse {
+        if let Ok(resolved) = std::fs::canonicalize(p) {
+            if let Some(reason) = is_path_forbidden(&resolved.to_string_lossy()) {
+                return Err(reason.to_string());
+            }
+        }
+        // Only remove the link/junction itself, never recurse into its target
+        let unlink_res = if is_dir_attr {
+            std::fs::remove_dir(p)
+        } else {
+            std::fs::remove_file(p)
+        };
+        return match unlink_res {
+            Ok(()) => Ok(false),
+            Err(err) => {
+                if defer_if_locked {
+                    win32::schedule_delete_on_reboot(path)?;
+                    Ok(true)
+                } else {
+                    Err(format!("No se pudo eliminar enlace '{path}': {err}"))
+                }
+            }
+        };
     }
 
     let op_res = if permanent {
-        if p.is_dir() {
+        if is_dir_attr {
             std::fs::remove_dir_all(p).map_err(|e| e.to_string())
         } else {
             std::fs::remove_file(p).map_err(|e| e.to_string())
@@ -716,5 +850,35 @@ mod tests {
         let deferred = delete_filesystem_item(&tmp.to_string_lossy(), true, false).unwrap();
         assert!(!deferred);
         assert!(!tmp.exists());
+    }
+
+    #[test]
+    fn reg_utf16le_roundtrip_preserves_spanish_accents() {
+        let sample = "Windows Registry Editor Version 5.00\r\n\r\n[HKCU\\Software\\Configuración]\r\n\"Menú\"=\"Español ñáéíóú\"\r\n";
+        let bytes = encode_reg_utf16le(sample);
+        assert_eq!(&bytes[0..2], &[0xFF, 0xFE]);
+        let decoded = decode_reg_bytes(&bytes);
+        assert_eq!(decoded, sample);
+    }
+
+    #[test]
+    fn safety_vault_blocks_parent_dir_and_extended_prefixes() {
+        assert!(is_path_forbidden("C:\\Program Files\\App\\..\\..\\Windows").is_some());
+        assert!(is_path_forbidden("\\\\?\\C:\\Windows").is_some());
+        assert!(is_path_forbidden("\\\\?\\C:\\Windows\\System32").is_some());
+        assert!(is_path_forbidden("\\\\?\\UNC\\server\\share\\dir").is_some());
+    }
+
+    #[test]
+    fn safety_vault_blocks_critical_services_and_tasks() {
+        assert!(is_service_forbidden("wuauserv").is_some());
+        assert!(is_service_forbidden("WinDefend").is_some());
+        assert!(is_service_forbidden("-bad").is_some());
+        assert!(is_service_forbidden("bad name").is_some());
+        assert!(is_service_forbidden("MyOldAppUpdaterSvc").is_none());
+
+        assert!(is_scheduled_task_forbidden("\\Microsoft\\Windows\\UpdateOrchestrator\\Schedule").is_some());
+        assert!(is_scheduled_task_forbidden("/F").is_some());
+        assert!(is_scheduled_task_forbidden("\\Vendor\\MyOldAppUpdater").is_none());
     }
 }

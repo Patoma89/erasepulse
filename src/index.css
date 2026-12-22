@@ -165,3 +165,8 @@
     linear-gradient(to bottom, var(--ep-grid-line) 1px, transparent 1px);
   background-size: auto, auto, 42px 42px, 42px 42px;
 }
+
+.ep-virtual-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
+}

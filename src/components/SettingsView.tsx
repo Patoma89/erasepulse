@@ -194,7 +194,8 @@ export function SettingsView({
               key={s.id}
               onClick={() => {
                 onChangeSkin(s.id);
-                void updateField({ skin: s.id });
+                setError(null);
+                setSavedMsg("Skin actualizado.");
               }}
               className={`p-3 rounded-xl border text-left cursor-pointer transition-all ${
                 skinId === s.id

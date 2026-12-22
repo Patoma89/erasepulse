@@ -1,4 +1,4 @@
-# ErasePulse v1.0.0
+# ErasePulse v1.0.1
 
 [![Release](https://img.shields.io/github/v/release/Patoma89/erasepulse?style=flat-square&color=FB7185)](https://github.com/Patoma89/erasepulse/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981?style=flat-square)](LICENSE)
@@ -11,13 +11,13 @@
 
 Hecho por **Patoma89** — Desinstalador limpio, forense y seguro para **Windows 10 / 11 (x64)** de la familia **Suite Pulse** (**Tauri v2 + Rust + React 19 + Tailwind CSS v4**).
 
-### Descarga Rápida (`v1.0.0`)
+### Descarga Rápida (`v1.0.1`)
 
 | Opción | Archivo | Descripción |
 | :--- | :--- | :--- |
-| **Instalador Windows** | [`ErasePulse-v1.0.0-x64-setup.exe`](https://github.com/Patoma89/erasepulse/releases/download/v1.0.0/ErasePulse-v1.0.0-x64-setup.exe) | Instalador NSIS liviano (~2.7 MB) para Windows 10/11 x64. |
-| **Portable (.zip)** | [`ErasePulse-v1.0.0-win64-portable.zip`](https://github.com/Patoma89/erasepulse/releases/download/v1.0.0/ErasePulse-v1.0.0-win64-portable.zip) | Binario portable listo para usar (`ErasePulse.exe` + `LEEME.txt`). |
-| **Checksums** | [`SHA256SUMS.txt`](https://github.com/Patoma89/erasepulse/releases/download/v1.0.0/SHA256SUMS.txt) | Huellas SHA-256 verificables en PowerShell. |
+| **Instalador Windows** | [`ErasePulse-v1.0.1-x64-setup.exe`](https://github.com/Patoma89/erasepulse/releases/download/v1.0.1/ErasePulse-v1.0.1-x64-setup.exe) | Instalador NSIS liviano (~2.7 MB) para Windows 10/11 x64. |
+| **Portable (.zip)** | [`ErasePulse-v1.0.1-win64-portable.zip`](https://github.com/Patoma89/erasepulse/releases/download/v1.0.1/ErasePulse-v1.0.1-win64-portable.zip) | Binario portable listo para usar (`ErasePulse.exe` + `LEEME.txt`). |
+| **Checksums** | [`SHA256SUMS.txt`](https://github.com/Patoma89/erasepulse/releases/download/v1.0.1/SHA256SUMS.txt) | Huellas SHA-256 verificables en PowerShell. |
 
 * **100% local-first · 0% telemetría**
 * **Potente pero simple:** desinstalación limpia en 2 pasos sin wizards eternos ni árboles crípticos.

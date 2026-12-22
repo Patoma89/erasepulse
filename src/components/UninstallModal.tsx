@@ -73,6 +73,20 @@ export function UninstallModal({
   const [didAnyChange, setDidAnyChange] = useState(false);
 
   useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === "Escape" &&
+        step !== "running_uninstaller" &&
+        step !== "cleaning"
+      ) {
+        onClose(didAnyChange);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [step, didAnyChange, onClose]);
+
+  useEffect(() => {
     let active = true;
     setErrorMsg(null);
     setUninstallOutcome(null);

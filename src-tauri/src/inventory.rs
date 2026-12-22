@@ -453,31 +453,57 @@ pub fn hydrate_batch_details(apps: Vec<InstalledApp>) -> Vec<AppSizeEntry> {
     sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
     let proc_paths = collect_running_process_paths(&sys);
 
-    let mut out = Vec::with_capacity(apps.len());
-    for app in apps {
-        let size_bytes = app
-            .install_location
-            .as_deref()
-            .and_then(|loc| compute_dir_size_fast(loc))
-            .or_else(|| app.estimated_size_kb.map(|kb| kb * 1024));
-
-        let icon_data_url = win32::extract_icon_data_url(
-            app.display_icon.as_deref(),
-            app.install_location.as_deref(),
-        );
-        let running_pids = find_running_pids_for_app(
-            app.install_location.as_deref(),
-            app.display_icon.as_deref(),
-            &proc_paths,
-        );
-
-        out.push(AppSizeEntry {
-            id: app.id,
-            size_bytes,
-            icon_data_url,
-            running_pids,
-        });
+    let len = apps.len();
+    if len == 0 {
+        return Vec::new();
     }
+    let workers = 4.min(len);
+    let chunk_size = (len + workers - 1) / workers;
+    let proc_ref = &proc_paths;
+
+    let mut out = Vec::with_capacity(len);
+    std::thread::scope(|s| {
+        let handles: Vec<_> = apps
+            .chunks(chunk_size)
+            .map(|chunk| {
+                s.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|app| {
+                            let size_bytes = app
+                                .install_location
+                                .as_deref()
+                                .and_then(compute_dir_size_fast)
+                                .or_else(|| app.estimated_size_kb.map(|kb| kb * 1024));
+
+                            let icon_data_url = win32::extract_icon_data_url(
+                                app.display_icon.as_deref(),
+                                app.install_location.as_deref(),
+                            );
+                            let running_pids = find_running_pids_for_app(
+                                app.install_location.as_deref(),
+                                app.display_icon.as_deref(),
+                                proc_ref,
+                            );
+
+                            AppSizeEntry {
+                                id: app.id.clone(),
+                                size_bytes,
+                                icon_data_url,
+                                running_pids,
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+
+        for h in handles {
+            if let Ok(mut part) = h.join() {
+                out.append(&mut part);
+            }
+        }
+    });
     out
 }
 
@@ -514,11 +540,8 @@ pub fn compute_dir_size_fast(dir: &str) -> Option<u64> {
 pub fn resolve_dropped_target(dropped_path: &str, apps: &[InstalledApp]) -> Option<String> {
     let mut resolved = dropped_path.trim().trim_matches('"').to_string();
     if resolved.to_ascii_lowercase().ends_with(".lnk") {
-        let escaped = resolved.replace('\'', "''");
-        let ps = format!(
-            "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{escaped}'); if ($s.TargetPath) {{ Write-Output $s.TargetPath }}"
-        );
-        if let Ok(out) = win32::run_powershell_with_timeout(&ps, 8) {
+        let ps = "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:EP_LNK_PATH); if ($s.TargetPath) { Write-Output $s.TargetPath }";
+        if let Ok(out) = win32::run_powershell_with_env_and_timeout(ps, &[("EP_LNK_PATH", &resolved)], 8) {
             let t = out.stdout.trim();
             if !t.is_empty() {
                 resolved = t.to_string();
